@@ -247,6 +247,137 @@ def test_benchmark_summary_model_type_without_model_spec(mapper, pipeline):
     assert result[0].ml_model_type is None
 
 
+# --- target_checks extraction tests ---
+#
+# `target_checks` is a per-tier dict (functional/complete/target) inside a
+# benchmarks_summary entry. The ingestion must pick up every `*_check` metric
+# the report emits there, plus each check's `<base>` and `<base>_ratio`
+# companions when present. This used to be a hard-coded LLM-only whitelist
+# which silently dropped media metrics like `latency_check`.
+
+
+def _collect_target_step_measurements(result, target_name):
+    """Helper: pull measurements for one benchmark_summary tier from a result list."""
+    step = f"benchmark_summary_{target_name}"
+    runs = [r for r in result if r.run_type == "benchmark_summary"]
+    assert len(runs) == 1
+    return {m.name: m.value for m in runs[0].measurements if m.step_name == step}
+
+
+def test_target_checks_llm_metrics_preserved(mapper, pipeline):
+    """LLM target_checks (ttft / tput_user / avg_gen_time + ratios + checks)
+    must still be ingested exactly as before."""
+    target_data = {
+        "ttft": 10.0,
+        "ttft_ratio": 0.5,
+        "ttft_check": 2,
+        "tput_user": 20.0,
+        "tput_user_ratio": 0.8,
+        "tput_user_check": 2,
+        "tput_check": 2,
+        "avg_gen_time": 30.0,
+        "avg_gen_time_ratio": 0.9,
+        "avg_gen_time_check": 2,
+    }
+    report_data = {"benchmarks_summary": [{"model_name": "test_model", "target_checks": {"functional": target_data}}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    measurements = _collect_target_step_measurements(result, "functional")
+    assert measurements == {
+        "ttft": 10.0,
+        "ttft_ratio": 0.5,
+        "ttft_check": 2,
+        "tput_user": 20.0,
+        "tput_user_ratio": 0.8,
+        "tput_user_check": 2,
+        "tput_check": 2,
+        "avg_gen_time": 30.0,
+        "avg_gen_time_ratio": 0.9,
+        "avg_gen_time_check": 2,
+    }
+
+
+def test_target_checks_media_latency_metrics_ingested(mapper, pipeline):
+    """Media/whisper target_checks (latency + ratio + check) must be ingested.
+    This was previously dropped because the whitelist was LLM-only — only the
+    incidental `tput_check` survived. Regression test for that bug."""
+    target_data = {
+        "latency": 1.25,
+        "latency_ratio": 0.87,
+        "latency_check": 2,
+        "tput_check": 1,
+    }
+    report_data = {"benchmarks_summary": [{"model_name": "distil-large-v3", "target_checks": {"target": target_data}}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    measurements = _collect_target_step_measurements(result, "target")
+    assert measurements == {
+        "latency": 1.25,
+        "latency_ratio": 0.87,
+        "latency_check": 2,
+        "tput_check": 1,
+    }
+
+
+def test_target_checks_unknown_future_check_auto_picked(mapper, pipeline):
+    """Any future `<base>_check` must be ingested along with `<base>` and
+    `<base>_ratio` companions when present, without code changes here."""
+    target_data = {
+        "foo": 42.0,
+        "foo_ratio": 0.5,
+        "foo_check": 2,
+    }
+    report_data = {"benchmarks_summary": [{"model_name": "test_model", "target_checks": {"functional": target_data}}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    measurements = _collect_target_step_measurements(result, "functional")
+    assert measurements == {"foo": 42.0, "foo_ratio": 0.5, "foo_check": 2}
+
+
+def test_target_checks_lone_check_emits_only_check(mapper, pipeline):
+    """A bare `<base>_check` with no `<base>`/`<base>_ratio` companion must
+    still be emitted (mirrors `tput_check` in the original whitelist)."""
+    target_data = {"bar_check": 3}
+    report_data = {"benchmarks_summary": [{"model_name": "test_model", "target_checks": {"complete": target_data}}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    measurements = _collect_target_step_measurements(result, "complete")
+    assert measurements == {"bar_check": 3}
+
+
+def test_target_checks_non_check_keys_without_companion_are_dropped(mapper, pipeline):
+    """Keys that neither end in `_check` nor are the `<base>` / `<base>_ratio`
+    of a discovered `_check` must be ignored — `target_checks` is a check
+    rollup, not a free-form metrics blob."""
+    target_data = {
+        "latency_check": 2,
+        "latency": 1.0,
+        "latency_ratio": 0.5,
+        # Noise that should NOT land in benchmark_measurement:
+        "task_type": "asr",
+        "streaming_enabled": True,
+        "filename": "report.json",
+    }
+    report_data = {"benchmarks_summary": [{"model_name": "test_model", "target_checks": {"target": target_data}}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    measurements = _collect_target_step_measurements(result, "target")
+    assert measurements == {"latency_check": 2, "latency": 1.0, "latency_ratio": 0.5}
+
+
+def test_target_checks_multiple_tiers_each_processed(mapper, pipeline):
+    """All tiers in target_checks (functional / complete / target) must be
+    processed — exercises the full whisper report shape end-to-end."""
+    target_checks = {
+        "functional": {"latency": 12.5, "latency_ratio": 0.09, "latency_check": 2, "tput_check": 1},
+        "complete": {"latency": 2.5, "latency_ratio": 0.44, "latency_check": 2, "tput_check": 1},
+        "target": {"latency": 1.25, "latency_ratio": 0.88, "latency_check": 2, "tput_check": 1},
+    }
+    report_data = {"benchmarks_summary": [{"model_name": "distil-large-v3", "target_checks": target_checks}]}
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    for tier in ("functional", "complete", "target"):
+        m = _collect_target_step_measurements(result, tier)
+        assert "latency_check" in m, f"latency_check missing for tier {tier}"
+        assert "latency" in m, f"latency missing for tier {tier}"
+        assert "latency_ratio" in m, f"latency_ratio missing for tier {tier}"
+        assert "tput_check" in m, f"tput_check missing for tier {tier}"
+
+
 def test_evals_model_type_with_model_spec(mapper, pipeline):
     report_data = {"evals": [{"model": "test_model"}]}
     model_spec_data = {"model_type": "LLM"}

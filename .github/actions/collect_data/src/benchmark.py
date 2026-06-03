@@ -362,6 +362,28 @@ class ShieldBenchmarkDataMapper(_BenchmarkDataMapper):
             )
         return results
 
+    @staticmethod
+    def _collect_target_check_keys(target_data):
+        """Auto-discover which keys in a `target_checks.<tier>` block to ingest.
+
+        Picks up every `<base>_check` metric and, when present in the same
+        block, its `<base>` and `<base>_ratio` companions. This replaces a
+        hard-coded LLM-only whitelist that silently dropped media-model
+        checks (e.g. `latency_check` on whisper) and required code changes
+        every time a new check type was added to the report.
+        """
+        keys: set = set()
+        for k in target_data:
+            if isinstance(k, str) and k.endswith("_check"):
+                keys.add(k)
+                base = k[: -len("_check")]
+                if base and base in target_data:
+                    keys.add(base)
+                ratio_key = f"{base}_ratio" if base else None
+                if ratio_key and ratio_key in target_data:
+                    keys.add(ratio_key)
+        return sorted(keys)
+
     def _process_benchmarks_summary(self, pipeline, job, benchmarks_summary, metadata=None, model_spec_data=None):
         """
         Processes benchmark summary entries and creates CompleteBenchmarkRun objects for each entry.
@@ -389,18 +411,7 @@ class ShieldBenchmarkDataMapper(_BenchmarkDataMapper):
                     job,
                     f"benchmark_summary_{target_name}",
                     target_data,
-                    [
-                        "ttft",
-                        "ttft_ratio",
-                        "ttft_check",
-                        "tput_user",
-                        "tput_user_ratio",
-                        "tput_user_check",
-                        "tput_check",
-                        "avg_gen_time",
-                        "avg_gen_time_ratio",
-                        "avg_gen_time_check",
-                    ],
+                    self._collect_target_check_keys(target_data),
                 )
                 measurements.extend(target_measurements)
 
