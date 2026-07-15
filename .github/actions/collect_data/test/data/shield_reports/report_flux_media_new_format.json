@@ -1,0 +1,285 @@
+{
+    "metadata": {
+        "model_name": "FLUX.1-schnell",
+        "device": "P300X2",
+        "generated_at": "2026-07-10 19:44:35",
+        "report_id": "id_tt-transformers_FLUX.1-schnell_p300x2_2026-07-10_19-44-35",
+        "workflow": "release",
+        "server_mode": "docker",
+        "run_command": "python run.py --model FLUX.1-schnell --workflow release --device p300x2 --docker-server --dev-mode --engine media --ci-mode --override-docker-image ghcr.io/tenstorrent/tt-shield/tt-media-inference-server:0.18.0-c49bb7625e6a495337483353a5228339fece2c11-d5913e8-86424897167",
+        "runtime_model_spec_json": "/home/ubuntu/actions-runner/_work/tt-shield/tt-shield/tt-inference-server/workflow_logs/runtime_model_specs/runtime_model_spec_2026-07-10_19-33-29_id_tt-transformers_FLUX.1-schnell_p300x2_3GmrMmjz.json",
+        "model_id": "id_tt-transformers_FLUX.1-schnell_p300x2",
+        "model_repo": "black-forest-labs/FLUX.1-schnell",
+        "inference_engine": "media",
+        "tt_metal_commit": "c49bb7625e6a495337483353a5228339fece2c11",
+        "vllm_commit": null,
+        "model_impl": "tt-transformers"
+    },
+    "sections": [
+        {
+            "kind": "evals",
+            "data": {
+                "task_name": "load_image",
+                "tolerance": 0.05,
+                "published_score": 14.0,
+                "published_score_ref": "",
+                "accuracy_check": 2,
+                "score": null,
+                "fid_score": 177.58406523213387,
+                "average_clip": 31.299529939889908,
+                "deviation_clip_score": 3.253738073912487
+            },
+            "title": "Image Eval",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "task_name": "load_image",
+                "tolerance": 0.05,
+                "published_score": 14.0,
+                "published_score_ref": ""
+            }
+        },
+        {
+            "kind": "benchmarks",
+            "data": {
+                "Benchmarks": {
+                    "num_requests": 2,
+                    "num_inference_steps": 4,
+                    "ttft_ms": 2491.9670820236206,
+                    "inference_steps_per_second": 1.6051928748539632,
+                    "tput_user": 0.4012894099660187,
+                    "target_check": 2,
+                    "target_checks": {
+                        "functional": {
+                            "ttft_ms": 110000,
+                            "ttft_ms_ratio": 0.022654246200214733,
+                            "ttft_ms_check": 2,
+                            "tput_user": 0.0091,
+                            "tput_user_ratio": 44.09773735890315,
+                            "tput_user_check": 2
+                        },
+                        "complete": {
+                            "ttft_ms": 22000,
+                            "ttft_ms_ratio": 0.11327123100107367,
+                            "ttft_ms_check": 2,
+                            "tput_user": 0.0455,
+                            "tput_user_ratio": 8.81954747178063,
+                            "tput_user_check": 2
+                        },
+                        "target": {
+                            "ttft_ms": 11000,
+                            "ttft_ms_ratio": 0.22654246200214734,
+                            "ttft_ms_check": 2,
+                            "tput_user": 0.091,
+                            "tput_user_ratio": 4.409773735890315,
+                            "tput_user_check": 2
+                        }
+                    }
+                }
+            },
+            "title": "Image Benchmark",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_prompts": 2,
+                "num_inference_steps": 4
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "status": "pass",
+                "expected_devices": 1,
+                "success": true,
+                "ready_workers": [
+                    "0,1,2,3"
+                ],
+                "alive_workers": [
+                    "0,1,2,3"
+                ],
+                "ready_count": 1,
+                "alive_count": 1,
+                "model_ready": true,
+                "runner_in_use": "tt-flux.1-schnell",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 0.0037040570750832558,
+                "test_name": "DeviceLivenessTest",
+                "description": "Test for device liveness checks - runs before all other tests"
+            },
+            "title": "Device Liveness",
+            "task_type": "health",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "success": true,
+                "child_result": "OK",
+                "status": "pass",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 0.03674379736185074,
+                "test_name": "LoggerForkSafetyTest",
+                "description": "Test for logging fork safety to prevent deadlocks"
+            },
+            "title": "Logger Fork Safety",
+            "task_type": "unit",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "requests_duration": 8.717268371023238,
+                "average_duration": 8.717268371023238,
+                "target_time": 10,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 20,
+                "image_resolution": null,
+                "success": true,
+                "status": "pass",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 17.36626193486154,
+                "test_name": "ImageGenerationLoadTest",
+                "description": "20 iterations"
+            },
+            "title": "Image Generation Load",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 20,
+                "image_generation_time": 10
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "requests_duration": 12.597718551754951,
+                "average_duration": 12.597718551754951,
+                "target_time": 14,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 30,
+                "image_resolution": null,
+                "success": true,
+                "status": "pass",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 25.137069135904312,
+                "test_name": "ImageGenerationLoadTest",
+                "description": "30 iterations"
+            },
+            "title": "Image Generation Load",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 30,
+                "image_generation_time": 14
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "requests_duration": 20.389456887729466,
+                "average_duration": 20.389456887729466,
+                "target_time": 23,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 50,
+                "image_resolution": null,
+                "success": true,
+                "status": "pass",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 40.720375466160476,
+                "test_name": "ImageGenerationLoadTest",
+                "description": "50 iterations"
+            },
+            "title": "Image Generation Load",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1,
+                "num_concurrent_requests": 1,
+                "num_inference_steps": 50,
+                "image_generation_time": 23
+            }
+        },
+        {
+            "kind": "spec_tests",
+            "data": {
+                "num_responses": 3,
+                "same_seed_ssim": 1.0,
+                "diff_params_ssim": 0.27726816362672585,
+                "same_requests_match": true,
+                "diff_params_differs": true,
+                "success": true,
+                "status": "pass",
+                "attempts": 1,
+                "logs": [],
+                "elapsed_seconds": 52.28579000197351,
+                "test_name": "ImageGenerationParamTest",
+                "description": "Param validation"
+            },
+            "title": "Image Generation Param",
+            "task_type": "image",
+            "id": "FLUX.1-schnell_P300X2",
+            "targets": {
+                "num_of_devices": 1,
+                "num_concurrent_requests": 1,
+                "model": "FLUX.1-schnell"
+            }
+        }
+    ],
+    "acceptance_criteria": true,
+    "acceptance_blockers": {},
+    "acceptance_criteria_metadata": {
+        "enforcement_result": "PASS",
+        "model_status": "COMPLETE",
+        "categories": [
+            {
+                "name": "Benchmarks",
+                "status": "PASS",
+                "total": 1,
+                "passed": 1,
+                "failed": 0,
+                "na": 0,
+                "skipped": 0,
+                "blockers": {},
+                "waived": {}
+            },
+            {
+                "name": "Evals",
+                "status": "PASS",
+                "total": 1,
+                "passed": 1,
+                "failed": 0,
+                "na": 0,
+                "skipped": 0,
+                "blockers": {},
+                "waived": {}
+            },
+            {
+                "name": "Spec Tests",
+                "status": "PASS",
+                "total": 4,
+                "passed": 4,
+                "failed": 0,
+                "na": 0,
+                "skipped": 0,
+                "blockers": {},
+                "waived": {}
+            }
+        ]
+    },
+    "acceptance_summary_markdown": "### Acceptance Criteria\n\n- Acceptance status: `PASS`\n- Model status: `COMPLETE`\n- Benchmarks: `PASS` (1/1 passed)\n- Evals: `PASS` (1/1 passed)\n- Spec Tests: `PASS` (4/4 passed)\n- All acceptance criteria passed."
+}

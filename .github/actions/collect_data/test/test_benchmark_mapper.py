@@ -1,6 +1,8 @@
 # SPDX-FileCopyrightText: (c) 2025 Tenstorrent AI ULC
 #
 # SPDX-License-Identifier: Apache-2.0
+import json
+import pathlib
 import pytest
 from unittest.mock import MagicMock
 from benchmark import (
@@ -1119,3 +1121,354 @@ def test_acceptance_config_params_does_not_mutate_model_spec(mapper, pipeline):
     }
     mapper.map_benchmark_data(pipeline, 1, report_data, model_spec_data)
     assert model_spec_data == {"model_id": "test_model"}
+
+
+# ---------------------------------------------------------------------------
+# New report format ("sections[]") tests
+#
+# The new tt-shield report format replaces the old top-level benchmarks[] /
+# benchmarks_summary[] / evals[] arrays with a single sections[] array whose
+# entries are tagged by `kind`. The mapper must parse both shapes. These tests
+# pin down the new-format behavior; the old-format tests above are the
+# backward-compat regression guard.
+# ---------------------------------------------------------------------------
+
+from benchmark import (  # noqa: E402
+    _VLLM_SECTION_KEYS,
+    _BENCHMARK_SUMMARY_NEW_OUTER_KEYS,
+    _TARGET_CHECKS_NEW_KEYS,
+    _SPEC_TEST_KEYS,
+)
+
+_SHIELD_REPORTS_DIR = pathlib.Path(__file__).parent / "data" / "shield_reports"
+
+
+def _new_metadata(**overrides):
+    md = {
+        "model_name": "Qwen/Qwen3.6-27B",
+        "device": "P300X2",
+        "model_repo": "Qwen/Qwen3.6-27B",
+        "inference_engine": "vLLM",
+    }
+    md.update(overrides)
+    return md
+
+
+def _runs_by_type(result, run_type):
+    return [r for r in result if r.run_type == run_type]
+
+
+def test_new_format_vllm_section_produces_benchmark_run(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [
+            {
+                "kind": "vllm",
+                "id": "Qwen__Qwen3.6-27B_P300X2",
+                "targets": {"model": "Qwen/Qwen3.6-27B", "device": "P300X2"},
+                "data": {
+                    "concurrency": 1,
+                    "num_requests": 8,
+                    "input_sequence_length": 128,
+                    "output_sequence_length": 128,
+                    "mean_ttft_ms": 539.6,
+                    "p50_ttft": 537.8,
+                    "p99_ttft": 549.2,
+                    "mean_tpot_ms": 68.8,
+                    "mean_e2el_ms": 9273.1,
+                    "tps_decode_throughput": 13.8,
+                    "request_throughput": 0.11,
+                },
+            }
+        ],
+    }
+    runs = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.ml_model_name == "Qwen3.6-27B"
+    assert run.batch_size == 1
+    assert run.input_sequence_length == 128
+    assert run.output_sequence_length == 128
+    names = {m.name for m in run.measurements}
+    assert {"mean_ttft_ms", "p50_ttft", "p99_ttft", "concurrency"} <= names
+    assert all(m.step_name == "benchmark" for m in run.measurements)
+
+
+def test_new_format_benchmarks_section_produces_summary_run(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(model_name="FLUX.1-schnell", model_repo="black-forest-labs/FLUX.1-schnell"),
+        "sections": [
+            {
+                "kind": "benchmarks",
+                "id": "FLUX.1-schnell_P300X2",
+                "targets": {"num_prompts": 2},
+                "data": {
+                    "Benchmarks": {
+                        "num_requests": 2,
+                        "num_inference_steps": 4,
+                        "ttft_ms": 2491.9,
+                        "inference_steps_per_second": 1.6,
+                        "tput_user": 0.4,
+                        "target_check": 2,
+                        "target_checks": {
+                            "functional": {
+                                "ttft_ms": 110000,
+                                "ttft_ms_ratio": 0.02,
+                                "ttft_ms_check": 2,
+                                "tput_user": 0.0091,
+                                "tput_user_ratio": 44.1,
+                                "tput_user_check": 2,
+                            }
+                        },
+                    }
+                },
+            }
+        ],
+    }
+    runs = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark_summary")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.ml_model_name == "FLUX.1-schnell"
+    outer = {m.name for m in run.measurements if m.step_name == "benchmark_summary"}
+    assert {"ttft_ms", "tput_user", "inference_steps_per_second", "target_check"} <= outer
+    tier = {m.name for m in run.measurements if m.step_name == "benchmark_summary_functional"}
+    assert {"ttft_ms", "ttft_ms_ratio", "ttft_ms_check", "tput_user_check"} <= tier
+
+
+def test_new_format_evals_section_produces_eval_run(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(model_name="FLUX.1-schnell"),
+        "sections": [
+            {
+                "kind": "evals",
+                "id": "FLUX.1-schnell_P300X2",
+                "task_type": "image",
+                "targets": {"task_name": "load_image"},
+                "data": {
+                    "task_name": "load_image",
+                    "tolerance": 0.05,
+                    "published_score": 14.0,
+                    "accuracy_check": 2,
+                    "score": None,
+                    "fid_score": 177.58,
+                    "average_clip": 31.3,
+                    "deviation_clip_score": 3.25,
+                },
+            }
+        ],
+    }
+    runs = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "eval")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.ml_model_name == "FLUX.1-schnell"
+    assert run.dataset_name == "load_image"
+    names = {m.name for m in run.measurements}
+    assert {"fid_score", "average_clip", "deviation_clip_score", "published_score"} <= names
+    assert all(m.step_name == "eval" for m in run.measurements)
+
+
+def _spec_test_report(**data_overrides):
+    data = {
+        "success": True,
+        "status": "pass",
+        "test_name": "DeviceLivenessTest",
+        "description": "device liveness",
+        "elapsed_seconds": 0.0037,
+        "attempts": 1,
+    }
+    data.update(data_overrides)
+    return {
+        "metadata": _new_metadata(model_name="FLUX.1-schnell"),
+        "sections": [
+            {
+                "kind": "spec_tests",
+                "id": "FLUX.1-schnell_P300X2",
+                "title": "Device Liveness",
+                "task_type": "health",
+                "targets": {"num_of_devices": 1},
+                "data": data,
+            }
+        ],
+    }
+
+
+def test_new_format_spec_test_pass(mapper, pipeline):
+    runs = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, _spec_test_report()), "spec_test")
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.ml_model_name == "FLUX.1-schnell"
+    assert run.dataset_name == "DeviceLivenessTest"
+    by_name = {m.name: m.value for m in run.measurements}
+    assert by_name["passed"] == 1.0
+    assert "elapsed_seconds" in by_name
+    assert all(m.step_name == "spec_test" for m in run.measurements)
+    # spec-test identity is folded into config_params
+    assert run.config_params["test_name"] == "DeviceLivenessTest"
+    assert run.config_params["status"] == "pass"
+
+
+def test_new_format_spec_test_fail(mapper, pipeline):
+    report = _spec_test_report(success=False, status="fail")
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report), "spec_test")[0]
+    by_name = {m.name: m.value for m in run.measurements}
+    assert by_name["passed"] == 0.0
+
+
+def test_new_format_spec_test_status_fallback_when_success_absent(mapper, pipeline):
+    report = _spec_test_report()
+    del report["sections"][0]["data"]["success"]
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report), "spec_test")[0]
+    by_name = {m.name: m.value for m in run.measurements}
+    assert by_name["passed"] == 1.0
+
+
+def test_new_format_unknown_kind_is_skipped(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [
+            {"kind": "some_future_kind", "id": "x", "targets": {}, "data": {"foo": 1.0}},
+        ],
+    }
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    assert result == []
+
+
+def test_new_format_acceptance_criteria_included(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [
+            {
+                "kind": "vllm",
+                "id": "x",
+                "targets": {},
+                "data": {"mean_ttft_ms": 100.0},
+            }
+        ],
+        "acceptance_criteria": True,
+    }
+    result = mapper.map_benchmark_data(pipeline, 1, report_data)
+    acc = _runs_by_type(result, "acceptance_criteria")
+    assert len(acc) == 1
+    assert {m.name: m.value for m in acc[0].measurements} == {"passed": 1.0}
+
+
+def test_new_format_model_type_from_model_spec(mapper, pipeline):
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [{"kind": "vllm", "id": "x", "targets": {}, "data": {"mean_ttft_ms": 100.0}}],
+    }
+    result = mapper.map_benchmark_data(pipeline, 1, report_data, {"model_type": "LLM"})
+    assert _runs_by_type(result, "benchmark")[0].ml_model_type == "LLM"
+
+
+# --- new-format whitelist coverage (mirrors the old-format drift tests) ---
+
+
+def test_vllm_section_whitelist_covers_keys(mapper, pipeline):
+    data = {k: 1.0 for k in _VLLM_SECTION_KEYS}
+    report_data = {"metadata": _new_metadata(), "sections": [{"kind": "vllm", "id": "x", "targets": {}, "data": data}]}
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark")[0]
+    got = {m.name for m in run.measurements if m.step_name == "benchmark"}
+    missing = _VLLM_SECTION_KEYS - got
+    assert not missing, f"vllm section whitelist missing keys: {sorted(missing)}"
+
+
+def test_benchmark_summary_new_outer_whitelist_covers_keys(mapper, pipeline):
+    inner = {k: 1.0 for k in _BENCHMARK_SUMMARY_NEW_OUTER_KEYS}
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [{"kind": "benchmarks", "id": "x", "targets": {}, "data": {"Benchmarks": inner}}],
+    }
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark_summary")[0]
+    got = {m.name for m in run.measurements if m.step_name == "benchmark_summary"}
+    missing = _BENCHMARK_SUMMARY_NEW_OUTER_KEYS - got
+    assert not missing, f"benchmark summary outer whitelist missing keys: {sorted(missing)}"
+
+
+def test_target_checks_new_whitelist_covers_keys(mapper, pipeline):
+    tier = {k: 1.0 for k in _TARGET_CHECKS_NEW_KEYS}
+    inner = {"ttft_ms": 1.0, "target_checks": {"functional": tier}}
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [{"kind": "benchmarks", "id": "x", "targets": {}, "data": {"Benchmarks": inner}}],
+    }
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark_summary")[0]
+    got = {m.name for m in run.measurements if m.step_name == "benchmark_summary_functional"}
+    missing = _TARGET_CHECKS_NEW_KEYS - got
+    assert not missing, f"target_checks new whitelist missing keys: {sorted(missing)}"
+
+
+def test_spec_test_whitelist_covers_keys(mapper, pipeline):
+    data = {k: 1.0 for k in _SPEC_TEST_KEYS}
+    data.update({"success": True, "test_name": "T"})
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [{"kind": "spec_tests", "id": "x", "targets": {}, "data": data}],
+    }
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "spec_test")[0]
+    got = {m.name for m in run.measurements if m.step_name == "spec_test"}
+    missing = _SPEC_TEST_KEYS - got
+    assert not missing, f"spec_test whitelist missing keys: {sorted(missing)}"
+
+
+# --- round-trip over the real sample reports ---
+
+
+def _load_shield_report(name):
+    with open(_SHIELD_REPORTS_DIR / name) as f:
+        return json.load(f)
+
+
+def test_roundtrip_qwen_vllm_report(mapper, pipeline):
+    report_data = _load_shield_report("report_qwen_vllm_new_format.json")
+    model_spec = _load_shield_report("model_spec_qwen.json")
+    result = mapper.map_benchmark_data(pipeline, 1, report_data, model_spec)
+    assert len(_runs_by_type(result, "benchmark")) == 10
+    assert len(_runs_by_type(result, "acceptance_criteria")) == 1
+    assert all(r.ml_model_name == "Qwen3.6-27B" for r in _runs_by_type(result, "benchmark"))
+    assert all(r.ml_model_type == "LLM" for r in _runs_by_type(result, "benchmark"))
+
+
+def test_roundtrip_flux_media_report(mapper, pipeline):
+    report_data = _load_shield_report("report_flux_media_new_format.json")
+    model_spec = _load_shield_report("model_spec_flux.json")
+    result = mapper.map_benchmark_data(pipeline, 1, report_data, model_spec)
+    assert len(_runs_by_type(result, "eval")) == 1
+    assert len(_runs_by_type(result, "benchmark_summary")) == 1
+    assert len(_runs_by_type(result, "spec_test")) == 6
+    assert len(_runs_by_type(result, "acceptance_criteria")) == 1
+    assert all(r.ml_model_type == "IMAGE" for r in _runs_by_type(result, "eval"))
+
+
+# --- null-valued whitelisted metrics are skipped quietly (no ERROR log) ---
+
+
+@pytest.fixture
+def error_logs():
+    from loguru import logger as _logger
+
+    messages = []
+    sink_id = _logger.add(lambda m: messages.append(str(m)), level="ERROR")
+    yield messages
+    _logger.remove(sink_id)
+
+
+def test_new_format_null_metric_skipped_without_error(mapper, pipeline, error_logs):
+    """A whitelisted metric with a null value (e.g. vllm error_request_count) is
+    a normal absence, not an error: it produces no measurement and logs nothing."""
+    report_data = {
+        "metadata": _new_metadata(),
+        "sections": [
+            {
+                "kind": "vllm",
+                "id": "x",
+                "targets": {},
+                "data": {"mean_ttft_ms": 100.0, "error_request_count": None},
+            }
+        ],
+    }
+    run = _runs_by_type(mapper.map_benchmark_data(pipeline, 1, report_data), "benchmark")[0]
+    names = {m.name for m in run.measurements}
+    assert "mean_ttft_ms" in names
+    assert "error_request_count" not in names
+    assert error_logs == [], f"unexpected error logs for null metric: {error_logs}"

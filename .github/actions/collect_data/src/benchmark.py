@@ -111,6 +111,11 @@ class _BenchmarkDataMapper(ABC):
         measurements = []
         for key in keys:
             if key in data:
+                if data.get(key) is None:
+                    # A whitelisted metric present with a null value is a normal
+                    # absence (e.g. vllm error_request_count, an unscored eval),
+                    # not an error. Skip it quietly rather than logging.
+                    continue
                 try:
                     measurement = BenchmarkMeasurement(
                         step_start_ts=job.job_start_ts,
@@ -254,10 +259,176 @@ class ForgeBenchmarkDataMapper(_BenchmarkDataMapper):
             return None
 
 
+# --- New report format ("sections[]") whitelists ---
+#
+# The new tt-shield report groups results into a single sections[] array whose
+# entries are tagged by `kind` (vllm / benchmarks / evals / spec_tests), instead
+# of the old top-level benchmarks[] / benchmarks_summary[] / evals[] arrays.
+#
+# These whitelists mirror the old-format inline whitelists in the _process_*
+# methods but add the renamed / new metric keys the new producer emits
+# (e.g. ttft_ms, p50_ttft, target_check). Each is a union of old + new key names
+# so an engine emitting either naming through the new sections[] shape still
+# parses. Keep them formatted like the old whitelists so the tt-shield
+# metric-drift script can AST-parse them.
+
+_VLLM_SECTION_KEYS = {
+    # LLM (shared with old benchmarks[*])
+    "num_requests",
+    "num_prompts",
+    "mean_ttft_ms",
+    "std_ttft_ms",
+    "mean_tpot_ms",
+    "std_tpot_ms",
+    "mean_tps",
+    "std_tps",
+    "tps_decode_throughput",
+    "tps_prefill_throughput",
+    "mean_e2el_ms",
+    "request_throughput",
+    "total_input_tokens",
+    "total_output_tokens",
+    "total_token_throughput",
+    # New in vllm sections
+    "concurrency",
+    "p50_ttft",
+    "p99_ttft",
+    "error_request_count",
+}
+
+_BENCHMARK_SUMMARY_NEW_OUTER_KEYS = {
+    # Old outer keys (still emitted by non-media engines)
+    "ttft",
+    "tput_user",
+    "tput",
+    "avg_gen_time",
+    "num_requests",
+    "latency",
+    "inference_steps_per_second",
+    "num_inference_steps",
+    "e2el_ms",
+    "tput_prefill",
+    "latency_p90",
+    "latency_p95",
+    "rtr",
+    # New outer keys
+    "ttft_ms",
+    "target_check",
+}
+
+_TARGET_CHECKS_NEW_KEYS = {
+    # Old tier keys
+    "ttft",
+    "ttft_ratio",
+    "ttft_check",
+    "tput_user",
+    "tput_user_ratio",
+    "tput_user_check",
+    "tput",
+    "tput_ratio",
+    "tput_check",
+    "avg_gen_time",
+    "avg_gen_time_ratio",
+    "avg_gen_time_check",
+    "latency",
+    "latency_ratio",
+    "latency_check",
+    "e2el_ms",
+    "e2el_ms_ratio",
+    "e2el_ms_check",
+    "tput_prefill",
+    "tput_prefill_ratio",
+    "tput_prefill_check",
+    "rtr_check",
+    # New tier keys
+    "ttft_ms",
+    "ttft_ms_ratio",
+    "ttft_ms_check",
+}
+
+# Eval sections carry the same scalar metrics as the old evals[*] entries.
+# Kept in sync with the inline whitelist in ShieldBenchmarkDataMapper._process_evals.
+_EVAL_SECTION_KEYS = {
+    # General eval scores
+    "score",
+    "published_score",
+    "gpu_reference_score",
+    "accuracy_check",
+    "ratio_to_reference",
+    "ratio_to_published",
+    "performance_check",
+    "tolerance",
+    "num_inference_steps",
+    "num_prompts",
+    # Image quality
+    "average_clip",
+    "deviation_clip",
+    "deviation_clip_score",
+    "fid_score",
+    "clip_accuracy_check_valid",
+    "fid_accuracy_check_valid",
+    "clip_accuracy_check_approx",
+    "fid_accuracy_check_approx",
+    "delta_clip",
+    "delta_fid",
+    "max_clip",
+    "min_clip",
+    "clip_standard_deviation",
+    "fvd",
+    "fvmd",
+    # Audio
+    "latency_p50",
+    "latency_p90",
+    "latency_p95",
+    "rtr",
+    "throughput_rps",
+    "tput_user",
+    # Classification
+    "correct",
+    "total",
+    "mismatches_count",
+    # Embedding (sentence similarity)
+    "cosine_pearson",
+    "cosine_spearman",
+    "euclidean_pearson",
+    "euclidean_spearman",
+    "manhattan_pearson",
+    "manhattan_spearman",
+    "pearson",
+    "spearman",
+    "main_score",
+}
+
+# spec_tests is a new section kind with no old-format equivalent: health / unit /
+# functional tests (device liveness, image-generation load, param validation).
+# Numeric fields recorded as measurements; pass/fail is encoded separately as a
+# `passed` measurement (1.0/0.0) from the `success` bool.
+_SPEC_TEST_KEYS = {
+    "elapsed_seconds",
+    "attempts",
+    "expected_devices",
+    "ready_count",
+    "alive_count",
+    "requests_duration",
+    "average_duration",
+    "target_time",
+    "num_concurrent_requests",
+    "num_inference_steps",
+    "num_responses",
+    "same_seed_ssim",
+    "diff_params_ssim",
+}
+
+
 class ShieldBenchmarkDataMapper(_BenchmarkDataMapper):
     def map_benchmark_data(self, pipeline, job_id, report_data, model_spec_data=None) -> CompleteBenchmarkRun | None:
         """
         Maps benchmark and evaluation data from the report to CompleteBenchmarkRun objects.
+
+        Supports both report shapes:
+          - old format: top-level benchmarks[] / benchmarks_summary[] / evals[] arrays
+          - new format: a single sections[] array whose entries are tagged by `kind`
+        acceptance_criteria and metadata are identical across both shapes.
         """
         job = self._get_job(pipeline, job_id)
         if job is None:
@@ -266,27 +437,32 @@ class ShieldBenchmarkDataMapper(_BenchmarkDataMapper):
         metadata = report_data.get("metadata", {})
 
         try:
-            benchmark_runs = self._process_benchmarks(
-                pipeline,
-                job,
-                report_data.get("benchmarks", []),
-                metadata,
-                model_spec_data,
-            )
-            benchmark_summary_runs = self._process_benchmarks_summary(
-                pipeline,
-                job,
-                report_data.get("benchmarks_summary", []),
-                metadata,
-                model_spec_data,
-            )
-            eval_runs = self._process_evals(
-                pipeline,
-                job,
-                report_data.get("evals", []),
-                metadata,
-                model_spec_data,
-            )
+            if isinstance(report_data.get("sections"), list):
+                data_runs = self._process_sections(pipeline, job, report_data, metadata, model_spec_data)
+            else:
+                data_runs = (
+                    self._process_benchmarks(
+                        pipeline,
+                        job,
+                        report_data.get("benchmarks", []),
+                        metadata,
+                        model_spec_data,
+                    )
+                    + self._process_benchmarks_summary(
+                        pipeline,
+                        job,
+                        report_data.get("benchmarks_summary", []),
+                        metadata,
+                        model_spec_data,
+                    )
+                    + self._process_evals(
+                        pipeline,
+                        job,
+                        report_data.get("evals", []),
+                        metadata,
+                        model_spec_data,
+                    )
+                )
             acceptance_runs = self._process_acceptance_criteria(
                 pipeline,
                 job,
@@ -294,11 +470,175 @@ class ShieldBenchmarkDataMapper(_BenchmarkDataMapper):
                 metadata,
                 model_spec_data,
             )
-            return benchmark_runs + benchmark_summary_runs + eval_runs + acceptance_runs
+            return data_runs + acceptance_runs
         except ValidationError as e:
             failure_happened()
             logger.error(f"Validation error: {e}")
             return None
+
+    # --- New report format ("sections[]") ---
+
+    def _process_sections(self, pipeline, job, report_data, metadata=None, model_spec_data=None):
+        """
+        Dispatches each entry in the new-format sections[] array to a per-kind
+        handler. Unknown kinds are logged and skipped (never silently dropped).
+        """
+        handlers = {
+            "vllm": self._process_vllm_section,
+            "benchmarks": self._process_benchmark_summary_section,
+            "evals": self._process_eval_section,
+            "spec_tests": self._process_spec_test_section,
+        }
+        results = []
+        for section in report_data.get("sections", []):
+            kind = section.get("kind")
+            handler = handlers.get(kind)
+            if handler is None:
+                logger.warning(f"Skipping report section with unsupported kind: {kind!r}")
+                continue
+            results.extend(handler(pipeline, job, section, metadata or {}, model_spec_data))
+        return results
+
+    def _new_format_model_name(self, metadata, targets):
+        """
+        Resolves the model name from top-level metadata (preferred) or the
+        section's targets, stripping any prefix before '/'.
+        """
+        model_name = (metadata or {}).get("model_name") or (targets or {}).get("model")
+        if model_name and "/" in model_name:
+            model_name = model_name.split("/", 1)[1]
+        return model_name
+
+    def _process_vllm_section(self, pipeline, job, section, metadata, model_spec_data=None):
+        """vllm section -> raw per-concurrency LLM benchmark (run_type 'benchmark')."""
+        data = section.get("data", {})
+        targets = section.get("targets", {})
+        measurements = self._create_measurements(job, "benchmark", data, sorted(_VLLM_SECTION_KEYS))
+        return [
+            self._create_complete_benchmark_run(
+                pipeline=pipeline,
+                job=job,
+                data=data,
+                run_type="benchmark",
+                measurements=measurements,
+                device_info=metadata.get("device"),
+                model_name=self._new_format_model_name(metadata, targets),
+                model_type=(model_spec_data.get("model_type") if model_spec_data else None),
+                input_seq_length=data.get("input_sequence_length"),
+                output_seq_length=data.get("output_sequence_length"),
+                dataset_name=metadata.get("model_repo"),
+                batch_size=data.get("concurrency"),
+                config_params=model_spec_data,
+                docker_image=(model_spec_data or {}).get("docker_image") or job.docker_image,
+            )
+        ]
+
+    def _process_benchmark_summary_section(self, pipeline, job, section, metadata, model_spec_data=None):
+        """benchmarks section -> benchmark summary with target_checks (run_type 'benchmark_summary')."""
+        data = section.get("data", {})
+        targets = section.get("targets", {})
+        model_name = self._new_format_model_name(metadata, targets)
+
+        # The summary payload is wrapped under a named key (e.g. "Benchmarks").
+        # If every value is a dict, treat each as a payload; otherwise the data
+        # dict is itself the (unwrapped) payload.
+        values = list(data.values())
+        payloads = values if values and all(isinstance(v, dict) for v in values) else [data]
+
+        results = []
+        for payload in payloads:
+            measurements = self._create_measurements(
+                job, "benchmark_summary", payload, sorted(_BENCHMARK_SUMMARY_NEW_OUTER_KEYS)
+            )
+            target_checks = payload.get("target_checks", {})
+            for tier_name, tier_data in target_checks.items():
+                measurements.extend(
+                    self._create_measurements(
+                        job, f"benchmark_summary_{tier_name}", tier_data, sorted(_TARGET_CHECKS_NEW_KEYS)
+                    )
+                )
+            results.append(
+                self._create_complete_benchmark_run(
+                    pipeline=pipeline,
+                    job=job,
+                    data=payload,
+                    run_type="benchmark_summary",
+                    measurements=measurements,
+                    device_info=metadata.get("device"),
+                    model_name=model_name,
+                    model_type=(model_spec_data.get("model_type") if model_spec_data else None),
+                    input_seq_length=payload.get("isl"),
+                    output_seq_length=payload.get("osl"),
+                    dataset_name=model_name,
+                    batch_size=payload.get("max_concurrency"),
+                    config_params=model_spec_data,
+                    docker_image=(model_spec_data or {}).get("docker_image") or job.docker_image,
+                )
+            )
+        return results
+
+    def _process_eval_section(self, pipeline, job, section, metadata, model_spec_data=None):
+        """evals section -> eval scores (run_type 'eval')."""
+        data = section.get("data", {})
+        targets = section.get("targets", {})
+        measurements = self._create_measurements(job, "eval", data, sorted(_EVAL_SECTION_KEYS))
+        return [
+            self._create_complete_benchmark_run(
+                pipeline=pipeline,
+                job=job,
+                data=data,
+                run_type="eval",
+                measurements=measurements,
+                device_info=metadata.get("device"),
+                model_name=self._new_format_model_name(metadata, targets),
+                model_type=(model_spec_data.get("model_type") if model_spec_data else None),
+                dataset_name=data.get("task_name"),
+                config_params=model_spec_data,
+                docker_image=(model_spec_data or {}).get("docker_image") or job.docker_image,
+            )
+        ]
+
+    def _process_spec_test_section(self, pipeline, job, section, metadata, model_spec_data=None):
+        """spec_tests section -> health/unit/functional test (run_type 'spec_test'). New in the new format."""
+        data = section.get("data", {})
+        targets = section.get("targets", {})
+
+        measurements = self._create_measurements(job, "spec_test", data, sorted(_SPEC_TEST_KEYS))
+
+        # Encode pass/fail from the `success` bool, falling back to status == "pass".
+        success = data.get("success")
+        if isinstance(success, bool):
+            passed = 1.0 if success else 0.0
+        else:
+            passed = 1.0 if data.get("status") == "pass" else 0.0
+        measurements.extend(self._create_measurements(job, "spec_test", {"passed": passed}, ["passed"]))
+
+        config_params = dict(model_spec_data) if model_spec_data else {}
+        config_params.update(
+            {
+                "test_name": data.get("test_name"),
+                "description": data.get("description"),
+                "task_type": section.get("task_type"),
+                "status": data.get("status"),
+                "targets": targets,
+            }
+        )
+
+        return [
+            self._create_complete_benchmark_run(
+                pipeline=pipeline,
+                job=job,
+                data=data,
+                run_type="spec_test",
+                measurements=measurements,
+                device_info=metadata.get("device"),
+                model_name=self._new_format_model_name(metadata, targets),
+                model_type=(model_spec_data.get("model_type") if model_spec_data else None),
+                dataset_name=data.get("test_name"),
+                config_params=config_params or None,
+                docker_image=(model_spec_data or {}).get("docker_image") or job.docker_image,
+            )
+        ]
 
     def _format_model_name(self, benchmark):
         """
